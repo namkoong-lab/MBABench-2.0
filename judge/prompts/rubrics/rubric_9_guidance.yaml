@@ -82,7 +82,16 @@ checks:
     name: Reasonable number formats
     note: |
       Dates must be formatted with NO timestamp: 2027-01-01 is fine;
-      2027-01-01 00:00:00 is not.
+      2027-01-01 00:00:00 is not. Fail for genuinely unreasonable formats
+      anywhere on agent-built sheets (including Checks and Answer Build): raw
+      Excel date serials (e.g., 47,116 instead of a date), rates/margins shown
+      as raw 6-decimal floats instead of percentages (e.g., 0.397900 instead
+      of 39.8%), integer counts shown with excess decimals (e.g., 34.0000), or
+      large monetary figures shown with 4+ decimals and no thousands separators
+      (e.g., 48239.1089). Do NOT fail this check solely because $mm/€mm
+      corporate figures are displayed to 2 decimal places (such as 182,998.00
+      or 217,851.16) — output display rounding is graded under Rounded outputs
+      (#104), not here.
 
   - category: Formatting
     name: Blue font for hardcoded inputs
@@ -180,6 +189,16 @@ checks:
       alone: growth of revenue, costs or any other line during the explicit
       forecast years may exceed the discount rate, and raising it is an
       ordinary plausible stress.
+      Also exclude: (a) horizon or duration changes that exceed a pre-built
+      schedule's documented fixed row/column capacity (capacity extension
+      belongs to Time-period flexibility, not here), (b) logically inverted
+      dates (e.g., valuation date after maturity, or origination after a
+      payment/query date), (c) hardcoded lookup dates on the case's Questions
+      tab returning #N/A when an anchor date shifts outside the query window,
+      and (d) secondary check/memo ratio rows when the core model stays
+      error-free. Fail ONLY on core-model Excel errors, balance-sheet
+      imbalances, or impossible outputs under valid, in-capacity plausible
+      stresses.
 
   - category: Assumptions
     name: Single date driver
@@ -219,8 +238,10 @@ checks:
       Also permitted: constants that only reconcile a labelling or data
       convention — the 0.01 step between inclusive bracket labels
       ("12,348.01 – 14,000"), a one-period offset, an epsilon tolerance in
-      a check. These are technical remnants, not inputs: no user would
-      change them.
+      a check (such as 1e-6 or 0.01). These are technical remnants, not
+      inputs: no user would change them. Substantive business-judgment
+      sanity bounds or threshold assumptions belong in labeled input cells,
+      not buried inside formulas.
 
   - category: Assumptions
     name: Centralized assumptions
@@ -248,8 +269,11 @@ checks:
       and a date. Never fail for citation STYLE: brevity, a missing page
       number, a missing URL, or a source that cannot be opened from here
       are not failures, and neither is a citation that points at the sheet
-      the value was given on. Fail ONLY for an assumption carrying no
-      source and no judgement label at all; cite it.
+      the value was given on. Technical model controls (scenario selector
+      switches, error-check tolerances, schedule capacity limits) and
+      unmodified inputs sitting on a starting-workbook tab need no source
+      citation. Fail ONLY for a business or financial assumption authored by
+      the agent carrying no source and no judgement label at all; cite it.
 
   - category: Formulas
     name: Inconsistent formulas flagged
@@ -259,21 +283,26 @@ checks:
       a first-period roll-forward). If none exists, the check PASSES; never
       fail it for a break you did not find. Where one exists, it passes if
       marked in any way: distinctive fill or font, a cell comment, an
-      exception-marker column, an error-check flag, a note in adjacent
-      documentation, OR a formula that handles the first period with an
-      explicit period test so the row stays uniform. Fail ONLY for a silent
-      break — an unmarked, undocumented different formula in one cell of an
-      otherwise uniform range; cite that cell.
+      exception-marker column, an error-check flag, an explicit Opening /
+      Period 0 row or column label or adjacent section note for a Period-1
+      roll-forward/cumulative seed, OR a uniform formula that handles the
+      first period with an explicit period test (IF(period=1, ...)). Fail
+      ONLY for a silent mid-series break or an unmarked, undocumented
+      non-obvious override in an otherwise uniform range; cite that cell.
 
   - category: Formulas
     name: Simple, stepwise formulas
     note: |
       Count function NESTING DEPTH, not formula length or character count.
       A long chain of simple terms (a+b+c+d), a single IFERROR/IFNA
-      wrapper, a LET, or a construction three functions deep all PASS.
-      Fail ONLY for a formula nesting four or more functions deep that a
-      helper row or column would clearly simplify; cite the cell and its
-      formula. Formulas wrapped in LET, and LAMBDA-style array formulas
+      wrapper, an outer active-period or empty-cell guard
+      (IF(period="", "", ...) or IF(flag=1, ..., 0)), an outer ROUND(...) on
+      a Questions answer cell, a LET, or a construction three functions deep
+      all PASS. Fail ONLY for a core financial-logic formula whose
+      calculation core nests four or more functions deep where a helper row
+      or column would clearly simplify financial logic (not minor
+      string-parsing lookup adapters on Questions/Answer Map); cite the cell
+      and its formula. Formulas wrapped in LET, and LAMBDA-style array formulas
       (LAMBDA and its helpers REDUCE, SCAN, MAP, BYROW, BYCOL, MAKEARRAY),
       are exempt from the nesting-depth count.
       Depth is the longest chain of a function nested inside a function;
@@ -307,7 +336,18 @@ checks:
       that reference another sheet is the convention working as intended —
       those are cells of DIFFERENT kinds, not an inconsistency. Before citing
       two formula cells as inconsistent, confirm they are the same kind (both
-      same-sheet, or both cross-sheet).
+      same-sheet, or both cross-sheet). Defined names resolve to the sheet
+      where the name is defined (matching deterministic checks 49 and 50): a
+      formula with no '!' character that references a defined name living on
+      ANOTHER sheet (e.g., =J8/StartNAV-1 where StartNAV is on Assumptions) IS
+      a cross-sheet formula — never cite it as a same-sheet calculation wrongly
+      colored green. Conversely, referencing a defined name on its OWN defining
+      sheet (e.g., =MA_Window on Assumptions) is a same-sheet calculation
+      (black). Navigation hyperlinks (both worksheet
+      hyperlinks and =HYPERLINK(...) cells) are exempt from font color
+      coding, matching checks 49 and 50. Documented muted/gray font styling
+      on inactive schedule rows or explanatory notes declared in the legend
+      is also exempt.
 
   - category: Formatting
     name: Minimal non-standard color usage
@@ -332,7 +372,10 @@ checks:
       colours (pure green, blue, or red, such as 00B050, 0000FF/0070C0,
       FF0000) applied to individual calculation or output cells does mimic
       it and is a violation. Negative numbers in red are a standard
-      accounting convention and never a violation.
+      accounting convention and never a violation. Navigation hyperlinks
+      (such as Contents table-of-contents links in blue or green) and status
+      badges (PASS/OK in green, FAIL/ERROR in red on Checks or the cover
+      master flag) are also exempt and never mimic standard cell-type coding.
 
   - category: Error Checks
     name: No unresolved cell warnings
@@ -352,10 +395,13 @@ checks:
     name: Linked table of contents
     note: |
       A table of contents satisfies this check when every OTHER worksheet is
-      reachable from it by hyperlink. The entry for the contents sheet itself
-      needs no link, and neither do section headings within the contents
-      list. Fail only for a worksheet with no hyperlink to it, or hyperlinks
-      that point nowhere.
+      reachable from it by hyperlink — either worksheet hyperlinks
+      ([HYPERLINK]) or =HYPERLINK(...) formula links ([HYPERLINK formula])
+      pointing to valid internal sheet targets (#'Sheet'!A1). The entry for
+      the contents sheet itself needs no link, and neither do section
+      headings within the contents list. Fail only for a worksheet with no
+      hyperlink to it, or hyperlinks whose target points nowhere or uses a
+      broken external/relative workbook path prefix (such as [file.xlsx]).
 
   - category: Documentation
     name: Purpose documentation
@@ -376,13 +422,19 @@ checks:
       Excel's default (General) horizontal alignment renders numbers
       right-aligned. A numeric cell with no explicit alignment IS
       right-aligned — never cite "no explicit right-alignment setting" as a
-      mistake. Fail only for numeric cells explicitly set to left or center
-      alignment, and cite them. An alignment token belongs to the cell whose
-      [ref] opens the same field; a field with a FORMAT segment and no
-      [ref] is an empty cell and is never an alignment mistake. The case's
-      questions-and-answers sheet has its layout and cell formatting set by
-      the case; its alignment is not judged here. Identify that sheet by
-      its role, not its name.
+      mistake. Fail only for financial, KPI, or calculation numeric cells
+      explicitly set to left or center alignment, and cite them. Exempt:
+      (a) the Instructions sheet and the case's questions-and-answers sheet
+      (identify by role, not name), (b) inherited starting-workbook cells
+      with unchanged alignment, (c) centered period, calendar-year, or date
+      header rows above numeric columns, (d) centered row-index, ID,
+      sequence-number, or period-counter columns (#, No., ID, Period,
+      Payment #, Month, Row, Year, Case, Check #, or monotonic 1..N runs),
+      (e) centered binary/ternary indicator flags (0/1, +1/-1), and
+      (f) uniformly centered dedicated date columns (and Change Log dates).
+      An alignment token belongs to the cell whose [ref] opens the same
+      field; a field with a FORMAT segment and no [ref] is an empty cell and
+      is never an alignment mistake.
 
   - category: Formatting
     name: Currency stated
@@ -448,22 +500,32 @@ checks:
   - category: Formatting
     name: Thousands separators
     note: |
-      The case's questions-and-answers sheet has its layout and cell
-      formatting set by the case; its formatting is not judged here.
-      Identify that sheet by its role, not its name.
+      The case's questions-and-answers sheet and Instructions sheet have
+      their layout and cell formatting set by the case; their formatting is
+      not judged here (identify the Q&A sheet by role, not name). Apply
+      thousands separators to monetary and large quantity values (abs >=
+      1,000). Exempt calendar years (1900-2100), IDs, codes, SKU numbers,
+      percentages, valuation multiples (e.g., 7.5x), scientific notation,
+      per-unit figures, and inherited cells. Also fail when calendar years
+      are mistakenly formatted WITH commas (e.g., 2,027).
 
   - category: Documentation
     name: Formula commentary for non-obvious formulas
     note: |
-      List the model's non-obvious formulas: deep nesting, LAMBDA or array
-      constructions, custom functions, and domain methods such as a distance
-      or search algorithm. Each should carry its own note, or a note pointing
-      to where the same construction is explained. A non-obvious formula with
-      neither is a mistake; cite the cell. One note per block is enough: a
-      formula copied across a row or column, or filling one contiguous block,
-      needs a single note, not one per cell. The same construction repeated
-      in a separate block, for example on another sheet, needs its own note
-      or a pointer.
+      List the model's genuinely non-obvious formulas: deep nesting (>=4
+      functions deep), LAMBDA or array constructions, custom functions,
+      iterative/recursive logic, and complex domain algorithms (such as a
+      distance/search algorithm or multi-clause actuarial/stub/day-count
+      equation). Standard Excel idioms (SUMIFS, INDEX/MATCH, XLOOKUP,
+      EDATE/EOMONTH, PMT/IPMT, basic IF active-period guards) are
+      self-documenting and do NOT require individual formula commentary.
+      Each genuinely non-obvious formula should carry its own note, or a note
+      pointing to where the same construction is explained. A non-obvious
+      formula with neither is a mistake; cite the cell. One note per block is
+      enough: a formula copied across a row or column, or filling one
+      contiguous block, needs a single note, not one per cell. The same
+      construction repeated in a separate block, for example on another
+      sheet, needs its own note or a pointer.
 
   - category: Accuracy
     name: Starting values
@@ -476,7 +538,9 @@ checks:
       case's inputs if they changed; cite the cell. A copy that only labels
       or displays the value and feeds nothing is not judged here. Inputs the
       case gives only in text are entered once, on an inputs sheet, and
-      referenced from there.
+      referenced from there. Formula-parsing a case-provided text descriptor
+      cell by reference (e.g., extracting 365 via formula from a linked cell
+      holding "act/365") passes, whereas hardcoding 365 fails.
       Also scan summary and output sheets, not only the inputs sheet and the
       model body, for typed dates and constants that equal a case input;
       where the properties summary lists a typed date literal inside a
@@ -499,26 +563,33 @@ checks:
       Judge the precision a reader sees on the final outputs: the answer
       cells and the summary or output figures presented to the reader.
       Rounding by ROUND() or by number format both count. Where the task
-      states a precision for the answers, that governs the answers.
+      states a precision for the answers (such as $0.01 on loan/bond cash
+      flows and answers), that governs the answers AND any matching answer or
+      tie-out figures displayed on Summary or Case Comparison tabs.
       Otherwise, precision in line with the House Standards, or comparably
-      sensible, passes. Fail only for clear false precision, such as figures
-      in the thousands or more shown to the cent, or ratios and percentages
-      shown to four or more decimals. Intermediate calculation cells are out
+      sensible, passes. Fail only for clear false precision, such as
+      unprompted cents on corporate-scale ($k/$M) forecasted statements, or
+      ratios and percentages shown to four or more decimals when not
+      requested. Intermediate calculation cells are out
       of scope here; "Full precision in intermediates" covers them. A blank
       answer is not a rounding mistake; Accuracy covers missing answers.
 
   - category: Error Checks
     name: Reasonable file size
     note: |
-      Judge proportionality, not only the megabyte guideline. Compare the
-      attempt's file size with the solution's: a workbook several times the
-      size of the solution with comparable content is bloated even when it
-      is under 10 MB. A sheet whose declared size extends to Excel's full
-      sheet width or height is marked OVERSIZED RANGE in the properties
-      block; that is the oversized used range the rubric names as bloat and
-      is strong evidence of a fail, unless the starting workbook or the
-      solution carries the same sheet at the same extent, in which case it
-      was inherited and is not the agent's mistake.
+      Judge file size proportionality in megabytes against the solution
+      workbook and content, NOT raw formula count on legitimately granular
+      daily/multi-stock models. A file under 2 MB without OVERSIZED RANGE
+      passes unless it is > 5x the solution's file size due to clearly unneeded
+      replicated engines (not Cover/Checks/Change Log tabs or reasonable
+      schedule buffers). A file over 10 MB fails unless justified AND
+      proportionate to the solution (for example, duplicating a 5,000-column
+      daily engine three times to reach 12 MB, or 18 replicated interval sheets
+      reaching 42 MB vs an 11 MB solution, fails). A sheet whose declared size
+      extends to Excel's full sheet width or height is marked OVERSIZED RANGE
+      in the properties block; that is strong evidence of a fail unless the
+      starting workbook or the solution carries the same sheet at the same
+      extent, in which case it was inherited and is not the agent's mistake.
 
   - category: Structure
     name: Cover sheet first
@@ -589,8 +660,11 @@ checks:
       of columns. There a vertical timeline is justified by content when it
       is applied consistently across the calculation tabs: do not fail it
       as "vertical by default". Either orientation passes for such
-      schedules. The horizontal standard binds where the periods fit across
-      columns (annual and quarterly models).
+      schedules, and when the primary calculation engine is a justified
+      vertical high-frequency schedule, keeping a companion annual summary
+      tab vertically oriented for consistency across calculation tabs also
+      passes. The horizontal standard binds where the model is solely annual
+      or quarterly and periods fit across columns.
 
   - category: Structure
     name: Deal vs. planning orientation
@@ -685,7 +759,9 @@ checks:
       "Key input cells" are the hardcoded drivers a user is meant to change
       (scenario selectors, switches, dates, durations, rates, counts, unit
       factors), not pasted data blocks (financial statements,
-      comparable-company tables, time series), which need none. Pass when
+      comparable-company tables, time series) or non-driver metadata cells
+      (preparation dates, version labels, display-only echoes), which need
+      none. Pass when
       the key drivers carry alert-ON validation (stop or warning); fail and
       cite the cells when they do not, or when the only validation present
       has its alert off.
@@ -694,11 +770,17 @@ checks:
     name: Rounding documented
     note: |
       The properties summary lists each sheet's rounding statements beside
-      the number of formulas on that sheet that use a rounding function. A
-      statement that figures are "rounded to" a precision is accurate only
-      where those figures are rounded by formula. Where the formulas carry
-      full precision and only the number format limits what is displayed
-      (rounding-function count 0, or rounding confined to other figures),
+      the number of formulas on that sheet that use a rounding function, and
+      when a sheet has 0 local rounding formulas it also reports workbook
+      ROUND formulas on other sheets. A workbook-level note on Cover,
+      Contents, or Summary stating that final answers or Questions outputs
+      are rounded via ROUND() PASSES when ROUND() formulas exist on the
+      referenced output/Questions sheet, even if the summary tab itself has
+      0 local rounding formulas. A statement that figures are "rounded to" a
+      precision is accurate only where those figures are rounded by formula.
+      Where the formulas carry full precision everywhere and only the number
+      format limits what is displayed (rounding-function count 0 on the
+      referenced figures),
       the accurate wording is "shown to" or "displayed to" that precision,
       or a statement that full precision is carried; a "rounded to" label
       there misdescribes the model: fail and cite the label cell. Wording
@@ -712,14 +794,21 @@ checks:
     name: Freeze panes set
     note: |
       The properties summary gives each sheet's freeze position with the
-      rows and columns it locks and their approximate size. A sheet tagged
-      EXCESSIVE locks more than about two thirds of a regular screen in
-      rows (over roughly 300 points, about 20 standard rows) or a full
-      screen in columns (over roughly 200 characters): what lies below or
-      beside the locked area
-      cannot be scrolled into a useful view. Fail and cite the sheet and
-      its freeze cell, even when panes are otherwise set where needed.
-      Without the tag, do not fail for excess.
+      rows and columns it locks and their approximate size. A visible
+      non-inherited sheet tagged EXCESSIVE locks over 300 pt of rows or over
+      200 characters of columns so what lies beyond cannot be scrolled into a
+      useful view; fail and cite the sheet and freeze cell. For missing freeze
+      panes, require freeze panes on visible, non-inherited, non-exempt
+      scrollable tabular sheets whose true populated extent exceeds 40 rows
+      OR 14 columns (ignoring blank formatted cells). Exempt hidden sheets
+      (#92), inherited starting-workbook sheets without material growth,
+      Instructions and Questions/Q&A tabs, meta/narrative tabs (Cover,
+      Contents/TOC, Change Log, Glossary, Notes, Title, Readme, How to Use),
+      narrow vertical multi-section commentary/control sheets (Summary,
+      Executive Summary, Assumptions, Inputs, Drivers, Checks, Error Checks,
+      Cases) with <= 14 populated columns (wide matrices > 14 populated columns
+      require freeze panes), and compact sheets fitting on one screen
+      (<= 40 populated rows AND <= 14 populated columns).
 
   - category: Model Outputs & Executive Summary
     name: Output reasonableness check
@@ -728,7 +817,9 @@ checks:
       an industry range, a comparable company or transaction, a third-party
       estimate, or a benchmark bound or range the modeller typed for the
       purpose. The rubric allows a check against intuition, so a bound
-      sourced as the modeller's judgment counts. Such a bound drives no
+      sourced as the modeller's judgment counts (including an explicit
+      modeller-typed benchmark range or yield/return sanity range that drives
+      no calculation). Such a bound drives no
       calculation: it is an outside benchmark wherever it sits, the inputs
       sheet included. An input or assumption that DRIVES the model is never
       a valid benchmark.
@@ -742,6 +833,20 @@ checks:
       beside key outputs that go unchecked does not pass. Fail and cite the
       sense-check section when it rests on the model's own driving inputs or
       leaves key outputs without an outside comparison.
+      Apply two bright-line boundaries consistently: (1) Internal baselines —
+      comparing modeled forecasts only against the model's own historical
+      actuals (e.g., FY27E vs FY26A from Assumptions), case-provided budget
+      notes, current share price, buy-and-hold returns computed from the same
+      price sheet, or mathematical identities of driving inputs (such as
+      i <= EAR <= e^i-1 or a comparable PMT from the same loan terms) — are
+      internal reconciliations, NOT outside benchmarks; you MUST fail unless
+      explicit outside/industry ranges or dated modeller-typed judgment bands
+      (that drive no calculation) are also present. (2) Headline coverage —
+      pass when the sense-check section tests the model's primary headline
+      outputs (typically 2 to 4 core metrics for the model type, such as WACC,
+      TV share of EV, key margins, or primary concentration HHI) against valid
+      outside or modeller-judgment ranges; do NOT fail merely because secondary
+      breakdowns or intermediate metrics lack individual benchmarks.
 
   - category: Formatting
     name: Text left-aligned
@@ -749,14 +854,23 @@ checks:
       Excel's default (General) horizontal alignment renders text
       left-aligned and numbers right-aligned. A text cell whose FORMAT
       segment carries no halign token IS left-aligned — never cite it as a
-      mistake. Fail only for text cells explicitly set to right or center
-      alignment that are not column headers over numeric columns, and cite
-      them. An alignment token belongs to the cell whose [ref] opens the
+      mistake. Fail only for body text, row labels, or narrative prose
+      explicitly set to right or center alignment, and cite them. Exempt:
+      (a) the Instructions sheet and the case's questions-and-answers sheet
+      (identify by role, not name), (b) inherited starting-workbook cells
+      with unchanged alignment, (c) Center Across Selection
+      (centerContinuous) banners, (d) column headers above numeric or date
+      columns (including multi-row header bands and shaded section/table
+      header bars), (e) short centered status/check/flag badges (<=12 chars:
+      OK, PASS, FAIL, WARN, YES, NO, ON, OFF, ACTIVE, N/A, etc.) and centered
+      legend color swatches on Cover/Checks/Legend/Glossary/Contents, and
+      (f) short centered unit/currency/case-selector/symbol tags ([$], [%], [#],
+      USD, Base, Upside, Downside) and centered top-row sheet title/subtitle
+      banners, and (g) short parameter values (<=14 chars, e.g., Monthly,
+      Act/Act, Base) right-aligned inside a predominantly numeric key-value
+      value column. An alignment token belongs to the cell whose [ref] opens the
       same field; a field with a FORMAT segment and no [ref] is an empty
-      cell and is never a text-alignment mistake. The case's
-      questions-and-answers sheet has its layout and cell formatting set by
-      the case; its alignment is not judged here. Identify that sheet by
-      its role, not its name.
+      cell and is never a text-alignment mistake.
 
   - category: Error Checks
     name: Master error flag
@@ -796,4 +910,205 @@ checks:
       the replicated range. A stated reason for the replication (avoiding
       circularity, a tool that cannot evaluate data tables) explains the
       choice but does not make the structure the best fit. Do not fail for
-      a different but comparably compact layout.
+      a different but comparably compact layout. A standard single-engine
+      time-series schedule (e.g., monthly, weekly, or payment-by-payment
+      amortization, bond, or cash-flow schedule pre-built with capacity
+      buffer rows for horizon flexibility under Time-period flexibility) is
+      standard Excel practice and is NOT brute-force replication — never fail
+      it for not using Excel 365 dynamic arrays (SEQUENCE, SCAN, LAMBDA),
+      which LibreOffice cannot recalculate. Fail ONLY when the same
+      multi-line calculation block/engine is replicated many times to unroll
+      an iterative calculation (e.g., 10+ copied circular-iteration passes) or
+      to copy a full model engine across scenarios/cases/funds or a sensitivity
+      grid (e.g., 3 or more full multi-line engine copies across
+      scenarios/cases/funds) where a single parameterized block, Data
+      Table, or iterative switch suffices.
+
+  # --- Calibration audit clarifications (2026-12-15) -------------------------
+
+  - category: Error Checks
+    name: Reasonable recalculation time
+    note: |
+      Never fail solely because interactive Excel timing telemetry is not
+      served, and never apply a blanket raw formula-count cutoff against models
+      whose case inherently requires daily (e.g., 4,000-5,000 day) or
+      multi-security (e.g., 500-stock) granularity. Judge recalculation burden
+      from the properties block's formula_load line (volatile count +
+      LibreOffice headless recalc time, which includes ~1-2s process startup
+      overhead) and whether heavy bloat stems from unneeded replication or
+      quadratic lookups. Pass when volatile formulas are 0, LibreOffice
+      headless recalc is fast (< 15s, or comparable to the solution), and
+      formula volume reflects genuine case granularity. Fail ONLY when
+      observable evidence shows an unmistakable recalculation bottleneck: e.g.,
+      LibreOffice recalc > 20s AND materially slower than the solution, heavy
+      volatile/quadratic full-range lookups, or >500,000 formulas caused by
+      large-scale unneeded engine replication (such as duplicating a
+      5,000-column daily engine across multiple scenario copies or 18
+      replicated interval sheets); cite the sheet, formula count, and timing.
+
+  - category: Error Checks
+    name: Justified repeated calculations
+    note: |
+      Independent verification or reconciliation formulas on Checks (such as
+      a closed-form PV cross-check against a schedule PV), single-cell
+      summary ratios or SUM totals over displayed summary lines, and compact
+      side-by-side scenario OUTPUT summary tables (that link to results or use
+      Excel Data Tables) are justified and PASS. However, re-deriving a
+      substantive multi-row calculation block or full live/Base calculation
+      engine a second time on another tab or section (such as rebuilding the
+      full Base-case cash-flow/NAV/revolver engine inside Cases/CaseGrids/Daily
+      instead of linking to the primary engine, or re-running an identical
+      multi-row SUMIFS/COUNTIFS aggregation table already built on another
+      sheet) is unjustified duplication and MUST FAIL; cite both blocks.
+
+  - category: Formatting
+    name: Consistent number formats
+    note: |
+      Comparable quantities of the same metric and type across a table or
+      linked summary must share consistent number formats and decimal places.
+      Always inspect Checks tolerance and count columns as well as model
+      tables: formatting the same linked tolerance (e.g., =CheckTol = 0.01 or
+      1e-6) as '0' in some rows and '0.01' or '0.000001' in others, or
+      formatting identical integer counts as '144.00' beside '144', is a
+      genuine inconsistency and FAILS this check. Exempt: (a) intentional
+      display rounding on an executive summary or recap table versus higher
+      working precision on a detailed calculation schedule or driver strip
+      (e.g., 0.2% on Calc summary vs 0.1538% on Schedule strip), (b) the
+      case's questions-and-answers sheet, (c) scientific notation (e.g.,
+      0.0E+00) used consistently for tiny tolerances/residuals, and (d)
+      minus-sign vs parentheses styling alone (graded under Negatives in
+      parentheses #65; do not double-penalize here when decimals and units
+      match).
+
+  - category: Formatting
+    name: Consistent formatting
+    note: |
+      Judge visual formatting consistency on POPULATED cells across
+      comparable tables (font family, font size, header and total styling,
+      borders). Ignore font or size metadata on empty spacer or shaded-band
+      cells that render no text, and ignore inherited starting-workbook tabs.
+      Fail ONLY when populated cells of the same role use conflicting font
+      families or sizes or visibly mismatched table styles; cite both ranges.
+
+  - category: Formatting
+    name: Sparing border usage
+    note: |
+      Heavy or thick all-around cell boxes, or borders left on blank unused
+      rows outside data tables, fail. Standard financial-table borders
+      (header underlines, thin top plus double bottom on totals, subtle thin
+      section dividers) PASS. Light/thin all-side grid borders applied across
+      large multi-hundred-row calculation engines (>100 rows with full 4-side
+      boxes on every data cell) fail as non-sparing; small compact summary or
+      input tables (<=30 rows) with clean thin gridlines are acceptable.
+
+  - category: Formatting
+    name: Totals visually distinguished
+    note: |
+      Focus on financial statement, schedule, valuation, and summary table
+      total and subtotal rows (=SUM(...) totals, 'Total ...', 'Subtotal',
+      'Implied equity value', etc.). Every such total/subtotal row must carry
+      at least one visual distinction (bold font, top/bottom border, or shaded
+      total band) applied to BOTH its label cell and its numeric total cells;
+      plain unstyled total rows that look identical to body rows MUST FAIL
+      (cite the row range). Do not fail single-cell count/KPI metadata rows on
+      Cover or Checks (e.g., 'Checks passed').
+
+  - category: Formatting
+    name: Consistent column widths
+    note: |
+      Grade this check strictly on comparable parallel data columns (such as
+      consecutive time-period columns FY24-FY28 or parallel scenario columns
+      holding the same metrics), allowing <=1.5 characters of tolerance.
+      Heterogeneous columns holding different attribute types (row labels,
+      units, dates, values, notes) are expected to have different widths and
+      never fail this check. Fail when comparable parallel timeline or
+      scenario columns vary noticeably (e.g., >2 characters across uniform
+      period columns); cite the sheet and column widths. Explicitly inspect
+      the properties block's col_widths across parallel period, scenario, case,
+      fund, or sensitivity columns on BOTH calculation tabs AND
+      Assumptions/Results tabs.
+
+  - category: Formatting
+    name: Consistent row heights
+    note: |
+      Exempt header and title rows, blank spacer rows, total or subtotal
+      emphasis rows, and rows containing wrapped multi-line text (annotated
+      "(wrap)" in the properties summary, such as Cover, Summary commentary,
+      Assumptions notes, and Change Log descriptions) whose height scales
+      with line count to prevent clipping under Sufficient column widths.
+      Fail ONLY when comparable single-line data or calculation rows within
+      the same table vary erratically in height; cite the table and
+      conflicting row heights.
+
+  - category: Formatting
+    name: Print areas set
+    note: |
+      Judge on agent-built sheets; ignore inherited starting-workbook sheets
+      (such as Instructions and Questions) unless the agent rebuilt them
+      without print setup. Pass when each agent sheet defines a print area
+      covering its substantive model tables (do not fail for a 1-row trailing
+      footnote or End-marker omission). Fail when agent sheets omit print
+      areas or truncate core model tables.
+
+  - category: Model Outputs & Executive Summary
+    name: Automated summary
+    note: |
+      Grade this check on whether numeric outputs, KPIs, scenario metrics,
+      and headline results on Summary update automatically via formulas when
+      inputs change. Static prose descriptions, section labels, methodology
+      blurbs, and static scenario names do NOT fail this check. Fail ONLY
+      when headline numeric outputs on Summary are hardcoded instead of
+      formula-linked; cite the hardcoded cells.
+
+  - category: Structure
+    name: Essential components present
+    note: |
+      Judge by functional presence, not literal tab count: a combined
+      Cover/Summary tab, an integrated Assumptions section on a compact
+      model, or a Summary section on the Cover tab satisfies this check when
+      each function is clearly labeled and delineated. Fail ONLY when an
+      essential component (cover/orientation, assumptions, calculations,
+      outputs/summary, or error checks) is genuinely absent.
+
+  - category: Structure
+    name: Logical tab order
+    note: |
+      An executive Summary tab (or combined Cover/Summary tab) is permitted
+      EITHER immediately after Cover/Contents (executive-summary-first
+      convention, matching the task prompt) OR after calculation/statement
+      tabs before Checks. Placing a reference or documentation tab such as
+      Instructions, Glossary, or Change Log at the front (with Cover/Contents)
+      or at the very end (after Checks) is also acceptable. Fail ONLY when
+      the core analytical flow is genuinely scrambled: e.g., Checks placed
+      before Assumptions/Calculations, Calculations placed after final
+      Questions/Outputs (when Questions is not inherited at the front), or
+      Assumptions buried after calculation engines. Inspect the tab_order line
+      in the workbook properties header: if a dedicated Checks/Error-Check tab
+      appears before Assumptions/Inputs or calculation sheets (tagged
+      [NOTE: Checks tab precedes Assumptions/Calculations]), you MUST fail this
+      check.
+
+  - category: Structure
+    name: Buffer rows for totals
+    note: |
+      Buffer rows inside SUM(...) apply to open-ended extensible item lists
+      (such as operating expense schedules or capex tables where users add
+      line items). Exempt fixed-line financial statement subtotals (e.g.,
+      2-3 fixed lines such as Gross Profit or Total Assets) and pre-built
+      capacity-buffered schedules whose SUM range already spans unused
+      trailing capacity rows.
+
+  - category: Structure
+    name: Buffer rows between sections
+    note: |
+      Require at least one blank visual spacer row between major distinct
+      tables or analytical blocks on a multi-section sheet. Do NOT fail for
+      shaded sub-group divider bars inside a single continuous table (such as
+      integrity vs. sense-check sub-headers inside Checks, stacked case
+      sub-blocks inside Cases, or consecutive financial-statement sections like
+      Profit Before Tax -> Taxation on an Income Statement/BvA), nor for a
+      single trailing footnote row sitting directly above a full-width shaded
+      banner. Exempt single-table tabs, title-to-table transitions, and
+      inherited starting-workbook sheets. Fail ONLY when two separate multi-row
+      data tables run directly together with no blank row and no shaded divider
+      separating them; cite the adjacent rows.

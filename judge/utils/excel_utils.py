@@ -124,10 +124,17 @@ def _split_format_segments(format_string: str) -> List[str]:
 
 
 def _is_date_or_time_format(format_string: str) -> bool:
-    """True when the format contains d/y/h/s outside literal sections.
-    Used to defer date/time rendering to the legacy fallback."""
+    """True when the format contains d/y/h/s outside literal/bracket sections.
+
+    Bracketed colour/locale tags such as `[Red]` or `[$USD-409]` are skipped so
+    letters inside currency codes (`USD`, `SGD`, `CHF`) are never mistaken for
+    date tokens, while elapsed-time brackets (`[h]`, `[mm]`, `[ss]`) still count.
+    """
+    if _ELAPSED_TIME_TAG_RE.search(format_string):
+        return True
     cleaned: List[str] = []
     in_quotes = False
+    in_brackets = False
     i = 0
     while i < len(format_string):
         c = format_string[i]
@@ -139,7 +146,16 @@ def _is_date_or_time_format(format_string: str) -> bool:
             i += 1
             continue
         if not in_quotes:
-            cleaned.append(c.lower())
+            if c == "[":
+                in_brackets = True
+                i += 1
+                continue
+            if c == "]" and in_brackets:
+                in_brackets = False
+                i += 1
+                continue
+            if not in_brackets:
+                cleaned.append(c.lower())
         i += 1
     return bool(re.search(r"[dymhs]", "".join(cleaned)))
 
@@ -253,6 +269,80 @@ def _format_number_template(value: float, template: str) -> str:
     return formatted
 
 
+_SCI_TOKEN_RE = re.compile(r"([#0?,]+(?:\.[#0?]+)?)([Ee])([+-])([0#]+)")
+
+
+def _render_scientific_segment(value: float, segment: str) -> Optional[str]:
+    """Render *value* for a scientific-notation segment (e.g. `0.0E+00`).
+
+    Returns None when the segment does not carry a single-digit-mantissa
+    scientific notation template (e.g. engineering notation `##0.0E+0`).
+    """
+    prefix: List[str] = []
+    suffix: List[str] = []
+    match_groups: Optional[Tuple[str, str, str, str]] = None
+    i = 0
+    while i < len(segment):
+        c = segment[i]
+        target = prefix if match_groups is None else suffix
+        if c == "\\" and i + 1 < len(segment):
+            target.append(segment[i + 1])
+            i += 2
+            continue
+        if c == "_" and i + 1 < len(segment):
+            target.append(" ")
+            i += 2
+            continue
+        if c == "*" and i + 1 < len(segment):
+            i += 2
+            continue
+        if c == '"':
+            i += 1
+            while i < len(segment) and segment[i] != '"':
+                target.append(segment[i])
+                i += 1
+            i += 1
+            continue
+        if match_groups is None:
+            m = _SCI_TOKEN_RE.match(segment, i)
+            if m:
+                match_groups = (m.group(1), m.group(2), m.group(3), m.group(4))
+                i = m.end()
+                continue
+        target.append(c)
+        i += 1
+
+    if match_groups is None:
+        return None
+    mantissa_tpl, e_char, exp_sign_mode, exp_digits_tpl = match_groups
+    if "." in mantissa_tpl:
+        int_part, frac_part = mantissa_tpl.split(".", 1)
+        decimals = sum(1 for c in frac_part if c in "#0?")
+    else:
+        int_part = mantissa_tpl
+        decimals = 0
+    if sum(1 for c in int_part if c in "#0?") != 1:
+        return None
+
+    exp_width = len(exp_digits_tpl)
+    if value == 0:
+        m_str = f"{0.0:.{decimals}f}" if decimals > 0 else "0"
+        exp = 0
+        val_sign = ""
+    else:
+        val_sign = "-" if value < 0 else ""
+        m_str, e_str = f"{abs(value):.{decimals}e}".split("e")
+        exp = int(e_str)
+    if exp < 0:
+        e_sign = "-"
+    elif exp_sign_mode == "+":
+        e_sign = "+"
+    else:
+        e_sign = ""
+    formatted_sci = f"{val_sign}{m_str}{e_char}{e_sign}{abs(exp):0{exp_width}d}"
+    return f"{''.join(prefix)}{formatted_sci}{''.join(suffix)}".strip()
+
+
 def _apply_format_segment(value: float, segment: str) -> str:
     """Render *value* using one segment (i.e. one of pos/neg/zero)."""
     tokens = _tokenize_format_segment(segment)
@@ -312,26 +402,38 @@ def _render_number_format(value, format_string: str) -> Optional[str]:
             return None
         format_string = stripped
 
-    # Path C: scientific notation ('0.00E+00') -> defer.
-    if "E+" in format_string or "E-" in format_string:
-        return None
-
-    # Path D: date/time formats (any d/y/h/s outside literals) -> defer.
+    # Path C: split segments first so zero/neg/pos sections are selected before
+    # scientific-notation or date/time checks.
+    segments = _split_format_segments(format_string)
+    if (
+        value == 0
+        and len(segments) >= 3
+        and not _is_date_or_time_format(segments[2])
+    ):
+        if segments[2].strip():
+            if any(tok in segments[2] for tok in ("E+", "E-", "e+", "e-")):
+                return _render_scientific_segment(value, segments[2])
+            return _apply_format_segment(value, segments[2])
+        if _is_date_or_time_format(segments[0]):
+            return ""
     if _is_date_or_time_format(format_string):
         return None
 
-    # Path E: render. Pick the segment matching the value's sign.
-    segments = _split_format_segments(format_string)
+    # Path D: render. Pick the segment matching the value's sign.
     if value < 0 and len(segments) >= 2 and segments[1].strip():
-        # Negative-specific segment exists; it usually carries its own
-        # sign indication (parens or literal '-'), so render |value|.
-        return _apply_format_segment(abs(value), segments[1])
-    if value == 0 and len(segments) >= 3 and segments[2].strip():
-        return _apply_format_segment(value, segments[2])
-    # Positive segment also handles negatives when no neg segment exists
-    # (Excel prefixes a '-' sign in that case; _format_number_template
-    # produces a signed string for negative inputs).
-    return _apply_format_segment(value, segments[0])
+        seg = segments[1]
+        val = abs(value)
+    elif value == 0 and len(segments) >= 3 and segments[2].strip():
+        seg = segments[2]
+        val = value
+    else:
+        seg = segments[0]
+        val = value
+    if any(tok in seg for tok in ("E+", "E-", "e+", "e-")):
+        return _render_scientific_segment(val, seg)
+    if "/" in seg and "?" in seg:
+        return None
+    return _apply_format_segment(val, seg)
 
 
 ### Excel-style date/time rendering (2026-09-09, judge v7) ##################
@@ -354,9 +456,10 @@ _ELAPSED_TIME_TAG_RE = re.compile(r"\[(?:h+|m+|s+)\]", re.IGNORECASE)  # [h]:mm:
 def _strip_format_brackets(segment: str) -> str:
     """Drop `[$-409]` locale and `[Red]` colour tags (never conditions).
 
-    A locale tag that carries a currency symbol (`[$$-409]`, `[$€-x-euro2]`)
-    leaves the symbol in place, the way Excel displays it."""
-    segment = _LOCALE_TAG_RE.sub(lambda m: m.group(1), segment)
+    A locale tag that carries a currency symbol (`[$$-409]`, `[$USD-409]`,
+    `[$€-x-euro2]`) leaves the symbol quoted as a literal so letters inside
+    currency codes (`USD`, `SGD`, `CHF`) are never scanned as date tokens."""
+    segment = _LOCALE_TAG_RE.sub(lambda m: f'"{m.group(1)}"' if m.group(1) else "", segment)
     return _COLOR_TAG_RE.sub("", segment)
 
 
@@ -414,7 +517,29 @@ def _render_date_format(value, format_string: str) -> Optional[str]:
             return d.isoformat()
         return t.strftime("%H:%M:%S")
 
-    segment = _split_format_segments(format_string)[0]
+    segments = _split_format_segments(format_string)
+    # openpyxl decodes numeric 0 under a date/time format as datetime.time(0, 0).
+    # When the format has an explicit 3rd (zero) section (e.g. `d\-mmm\-yy;;\-`)
+    # and sections 0-1 carry no conditional predicates, Excel renders that zero
+    # section rather than a timestamp (prevents phantom `00:00:00` on check #45).
+    if (
+        isinstance(value, _dt.time)
+        and value == _dt.time(0, 0)
+        and len(segments) >= 3
+        and "[" not in _strip_format_brackets(segments[0])
+        and "[" not in _strip_format_brackets(segments[1])
+    ):
+        zero_seg = _strip_format_brackets(segments[2])
+        if "[" not in zero_seg:
+            if not zero_seg.strip():
+                return ""
+            if not _is_date_or_time_format(zero_seg):
+                return _apply_format_segment(0, zero_seg)
+            segment = zero_seg
+        else:
+            return None
+    else:
+        segment = segments[0]
     if not _is_date_or_time_format(segment):
         return None
     tokens = _tokenize_date_format(segment)
@@ -506,6 +631,26 @@ def _get_formatted_value(cell, cell_data_only, _cached_config=None) -> str:
 
     # --- Path 0: dates / times rendered like Excel (2026-09-09) ------------
     raw_value_for_render = cell_data_only.value
+    # openpyxl occasionally decodes a 0-valued formula under a 3-section date
+    # format (e.g. `dd-mmm-yyyy;;"-"`) as the string `'00:00:00'` rather than
+    # `datetime.time(0, 0)` or numeric `0`.
+    if (
+        isinstance(raw_value_for_render, str)
+        and raw_value_for_render.strip() == "00:00:00"
+    ):
+        fmt = getattr(cell, "number_format", None)
+        is_formula = getattr(cell, "data_type", None) == "f" or (
+            isinstance(getattr(cell, "value", None), str)
+            and cell.value.startswith("=")
+        )
+        if fmt and is_formula:
+            segs = _split_format_segments(fmt)
+            if (
+                len(segs) >= 3
+                and "[" not in _strip_format_brackets(segs[0])
+                and "[" not in _strip_format_brackets(segs[1])
+            ):
+                raw_value_for_render = datetime.time(0, 0)
     if isinstance(raw_value_for_render, (datetime.datetime, datetime.date, datetime.time)):
         try:
             rendered = _render_date_format(
@@ -552,6 +697,8 @@ def _get_formatted_value(cell, cell_data_only, _cached_config=None) -> str:
         do_rounding, float_rounding, percentage_rounding = _cached_config
     else:
         do_rounding = load_env_var("JUDGE_DO_ROUNDING", "true").lower() == "true"
+        float_rounding = 6
+        percentage_rounding = 8
         if do_rounding:
             float_rounding = int(load_env_var("JUDGE_FLOAT_ROUNDING", 6))
             percentage_rounding = int(load_env_var("JUDGE_PERCENTAGE_ROUNDING", 8))
@@ -562,18 +709,17 @@ def _get_formatted_value(cell, cell_data_only, _cached_config=None) -> str:
     # Check if this is a number with formatting
     if (
         isinstance(raw_value, (int, float))
+        and not isinstance(raw_value, bool)
         and hasattr(cell, "number_format")
         and cell.number_format
     ):
         # Get the number format from the cell
         number_format = cell.number_format
 
-        # If it's not the default format, include format information
+        # If it's not the default format, include format information so punted
+        # custom/scientific/conditional formats are never silently dropped.
         if number_format != "General" and number_format != "@":
-
-            # Get the number format from the cell
-            number_format = cell.number_format
-            parts = number_format.split(";")
+            parts = _split_format_segments(number_format)
             positive_format = parts[0] if len(parts) > 0 else None  # "$"#,##0_)
             negative_format = (
                 parts[1] if len(parts) > 1 else None
@@ -590,11 +736,12 @@ def _get_formatted_value(cell, cell_data_only, _cached_config=None) -> str:
                 number_format = positive_format
                 FORMAT_PREFIX = "FORMAT"
 
-            # For currency, percentage, and other special formats, show the format
-            if "$" in number_format or "%" in number_format or "#,##0" in number_format:
+            if number_format:
                 if do_rounding:
                     if "%" in number_format:
                         rounded_value = round(raw_value, percentage_rounding)
+                    elif any(tok in number_format for tok in ("E+", "E-", "e+", "e-")):
+                        rounded_value = raw_value
                     else:
                         rounded_value = round(
                             raw_value, float_rounding
@@ -849,7 +996,7 @@ def _theme_hex(color, palette) -> Optional[str]:
         return None
 
 
-def extract_cell_formatting(cell, palette=None) -> str:
+def extract_cell_formatting(cell, palette=None, *, include_font: bool = True) -> str:
     """Extract formatting information from a cell.
 
     `palette` (judge v7 tier 2, 2026-09-10) is the workbook's resolved theme
@@ -858,12 +1005,16 @@ def extract_cell_formatting(cell, palette=None) -> str:
     slot 1 (dk1, Excel's default text colour) with no tint is left out for
     fonts, matching the "missing key = Excel default" convention the judge
     is told about — every Excel-authored cell carries it.
+
+    When `include_font=False` (used for empty styled spacer/band cells that
+    carry no value or formula), font/alignment metadata is omitted so default
+    font tags on empty cells do not create phantom font-consistency failures.
     """
     formatting_parts = []
 
     try:
-        # Font formatting
-        if cell.font:
+        # Font formatting (populated cells only)
+        if include_font and cell.font:
             font = cell.font
             if font.name:
                 formatting_parts.append(f"font:{font.name}")
@@ -981,7 +1132,7 @@ def extract_cell_formatting(cell, palette=None) -> str:
 
         # Alignment ('wrap' restored 2026-09-09: rubric_9 check 70 grades
         # wrapped text and only the formatting view carries it)
-        if cell.alignment:
+        if include_font and cell.alignment:
             align = cell.alignment
             if align.horizontal and align.horizontal != "general":
                 formatting_parts.append(f"halign:{align.horizontal}")
@@ -1187,9 +1338,15 @@ def create_enhanced_cell_variants(
 
     data_variant = "|".join(cell_parts)
 
-    # Add formatting if present and cell has value or color formatting
+    # Add formatting if present and cell has value or color formatting.
+    # Empty styled cells (no value and no formula) emit only visually observable
+    # fill/border tokens so default font metadata does not pollute check #53.
     if _cell_has_value_or_color(cell, cell_data_only, palette):
-        formatting = extract_cell_formatting(cell, palette)
+        has_content = formula_text is not None or (
+            raw_value is not None
+            and not (isinstance(raw_value, str) and raw_value == "")
+        )
+        formatting = extract_cell_formatting(cell, palette, include_font=has_content)
         if formatting:
             cell_parts.append(f"FORMAT:{formatting}")
 

@@ -13,9 +13,16 @@ text block for the judge's seed prompt.
 Where a property cannot be read the block says so explicitly ("unknown"),
 so the model can tell "absent" from "not provided".
 
-Cache generation: files written here ride in `*_csv_cache_v9` — a v2 cache
+Cache generation: files written here ride in `*_csv_cache_v10` — a v2 cache
 has no properties file and the loaders degrade to the old behaviour
 (alphabetical listing, no block), which is why the generation was bumped.
+`_v10` (2026-12-15): schema 7 adds workbook formula-load telemetry (total and
+volatile formula counts plus optional LibreOffice recalc timing), cross-sheet
+ROUND counts, `=HYPERLINK(...)` formula links, wrapped-text row annotations,
+and the compact `tab_order` header; `excel_utils` changed alongside (3-section
+date-zero rendering including string-cached `'00:00:00'`, scientific notation,
+currency locale brackets, and omitting default font/alignment on empty styled
+cells). A v9 cache lacks those fields and carries pre-fix CSVs: hence the bump.
 `_v9` (2026-09-20, judge v12): schema 6. The content-fit scan measures a
 number in its own font's glyph widths against the column-width unit of the
 workbook's Normal font (`numeric_display_width`); before, every face was
@@ -81,7 +88,8 @@ except ImportError:  # bare-module import path
     import implicit_intersection as _ii
 
 FILENAME = "_workbook_properties.json"
-SCHEMA_VERSION = 6   # 6 (2026-09-20, judge v12): typeface-aware numeric fit; implicit-intersection dependents
+SCHEMA_VERSION = 7   # 7 (2026-12-15): formula load, cross-sheet ROUND counts, formula hyperlinks, wrapped rows, tab_order
+                     # 6 (2026-09-20, judge v12): typeface-aware numeric fit; implicit-intersection dependents
                      # 5 (2026-09-18, judge v11): implicit-intersection scan (Excel-only #VALUE!)
                      # 4 (2026-09-16, judge v9): period series scan, content fit, date literals in formulas
                      # 3 (2026-09-10): active cell, styled empty cells, spill counts, theme hex on colours
@@ -151,6 +159,39 @@ def _row_runs_text(runs: list[dict], fmt=lambda v: v) -> str:
         a, b = r["first"], r["last"]
         parts.append(f"{a}{'' if a == b else '-' + str(b)}={fmt(r['value'])}")
     return ", ".join(parts)
+
+
+def _row_heights_text(runs: list[dict], wrapped_rows: set[int]) -> str:
+    """Formats custom row-height runs, annotating rows containing wrapped text."""
+    if not wrapped_rows:
+        return _row_runs_text(runs[:_MAX_LIST]) + (
+            f", (+{len(runs) - _MAX_LIST} more runs)" if len(runs) > _MAX_LIST else ""
+        )
+    annotated: list[dict] = []
+    for r in runs:
+        a, b, val = int(r["first"]), int(r["last"]), r["value"]
+        cur_start = a
+        cur_wrap = a in wrapped_rows
+        for row_idx in range(a + 1, b + 1):
+            is_wrap = row_idx in wrapped_rows
+            if is_wrap != cur_wrap:
+                annotated.append({
+                    "first": cur_start,
+                    "last": row_idx - 1,
+                    "value": f"{val}(wrap)" if cur_wrap else str(val),
+                })
+                cur_start = row_idx
+                cur_wrap = is_wrap
+        annotated.append({
+            "first": cur_start,
+            "last": b,
+            "value": f"{val}(wrap)" if cur_wrap else str(val),
+        })
+    return _row_runs_text(annotated[:_MAX_LIST]) + (
+        f", (+{len(annotated) - _MAX_LIST} more runs)"
+        if len(annotated) > _MAX_LIST
+        else ""
+    )
 
 
 def _ranges_text(indexes: list[int], col: bool) -> str:
@@ -540,7 +581,9 @@ def _rounding_statements(ws, bounds: dict) -> dict:
     return {"statements": statements, "n_formulas": n_formulas, "n_round_formulas": n_round}
 
 
-def _rounding_lines(rs) -> list[str]:
+def _rounding_lines(
+    rs, wb_round_by_sheet: Optional[dict[str, int]] = None
+) -> list[str]:
     # A sheet with no formulas (the case's Instructions text, a change log) has no figures
     # of its own to round: nothing to compare the statement with, so nothing is rendered.
     if not isinstance(rs, dict) or not rs.get("statements") or not rs.get("n_formulas"):
@@ -548,9 +591,17 @@ def _rounding_lines(rs) -> list[str]:
     st = rs["statements"]
     shown = "; ".join(f'{d["cell"]} "{d["text"]}"' for d in st[:_MAX_ROUNDING_STATEMENTS])
     more = f"; (+{len(st) - _MAX_ROUNDING_STATEMENTS} more)" if len(st) > _MAX_ROUNDING_STATEMENTS else ""
+    n_local_round = int(rs.get("n_round_formulas", 0) or 0)
+    wb_suffix = ""
+    if n_local_round == 0 and wb_round_by_sheet:
+        other = ", ".join(
+            f"{name}={cnt:,}" for name, cnt in wb_round_by_sheet.items() if cnt > 0
+        )
+        if other:
+            wb_suffix = f" | workbook ROUND formulas on other sheets: {other}"
     return [
         f"     rounding statements: {shown}{more} — formulas on this sheet using a rounding function "
-        f"(ROUND/ROUNDUP/ROUNDDOWN/MROUND): {rs.get('n_round_formulas', 0):,} of {rs.get('n_formulas', 0):,}"
+        f"(ROUND/ROUNDUP/ROUNDDOWN/MROUND): {n_local_round:,} of {rs.get('n_formulas', 0):,}{wb_suffix}"
     ]
 
 
@@ -834,6 +885,103 @@ def _print_estimate_lines(s: dict) -> list[str]:
     return [line]
 
 
+_RE_QUOTED_STRING_LITERAL = re.compile(r'"(?:""|[^"])*"')
+_RE_VOLATILE_FUNC = re.compile(
+    r"\b(?:INDIRECT|OFFSET|TODAY|NOW|RAND|RANDBETWEEN|INFO|CELL)\s*\(",
+    re.IGNORECASE,
+)
+
+
+def _unquote_excel_string(expr: str) -> Optional[str]:
+    """Decodes a single Excel string literal `"..."`, else None."""
+    s = expr.strip()
+    if len(s) < 2 or s[0] != '"' or s[-1] != '"':
+        return None
+    out: list[str] = []
+    i = 1
+    n = len(s) - 1
+    while i < n:
+        ch = s[i]
+        if ch == '"':
+            if i + 1 < n and s[i + 1] == '"':
+                out.append('"')
+                i += 2
+                continue
+            return None  # concatenated or malformed expression
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_formula_hyperlink(
+    formula: str,
+) -> Optional[tuple[str, Optional[str]]]:
+    """Extracts `(target, display)` from `=HYPERLINK(...)` (incl. IFERROR/IFNA)."""
+    if not formula or "hyperlink" not in formula.lower():
+        return None
+    n = len(formula)
+    in_str = False
+    i = 0
+    call_start = -1
+    while i < n:
+        ch = formula[i]
+        if in_str:
+            if ch == '"':
+                if i + 1 < n and formula[i + 1] == '"':
+                    i += 2
+                    continue
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            i += 1
+            continue
+        if formula[i : i + 10].upper() == "HYPERLINK(":
+            prev = formula[i - 1] if i > 0 else ""
+            if not prev or not (prev.isalnum() or prev == "_"):
+                call_start = i + 10
+                break
+        i += 1
+    if call_start < 0:
+        return None
+
+    depth = 1
+    in_str = False
+    args: list[str] = []
+    arg_start = call_start
+    i = call_start
+    while i < n and depth > 0:
+        ch = formula[i]
+        if in_str:
+            if ch == '"':
+                if i + 1 < n and formula[i + 1] == '"':
+                    i += 2
+                    continue
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    args.append(formula[arg_start:i])
+                    break
+            elif ch == "," and depth == 1:
+                args.append(formula[arg_start:i])
+                arg_start = i + 1
+        i += 1
+    if not args or not args[0].strip():
+        return None
+    raw_target = args[0].strip()
+    lit_target = _unquote_excel_string(raw_target)
+    target = lit_target if lit_target is not None else f"<dynamic: {raw_target[:80]}>"
+    display = _unquote_excel_string(args[1]) if len(args) >= 2 else None
+    return target, display
+
+
 def _sheet_properties(ws, index: int, output_name: Optional[str], palette=None,
                       ws_values=None, column_fit: Optional[dict] = None) -> dict:
     kind = "chartsheet" if type(ws).__name__ == "Chartsheet" else "worksheet"
@@ -871,7 +1019,8 @@ def _sheet_properties(ws, index: int, output_name: Optional[str], palette=None,
     # used range + comments + hyperlinks + counts in one pass over the cells
     min_r = min_c = None
     max_r = max_c = 0
-    n_values = n_formulas = n_spills = 0
+    n_values = n_formulas = n_spills = n_volatile = 0
+    wrapped_rows: set[int] = set()
     comments = []
     links = []
     styled_empty: list[tuple[int, int, str]] = []  # (row, col, coordinate), row-major
@@ -893,16 +1042,29 @@ def _sheet_properties(ws, index: int, output_name: Optional[str], palette=None,
                 min_c = c if min_c is None or c < min_c else min_c
                 max_r, max_c = max(max_r, r), max(max_c, c)
                 n_values += 1
+                if not (isinstance(v, str) and v == ""):
+                    al = getattr(cell, "alignment", None)
+                    if (al is not None and getattr(al, "wrap_text", False)) or (
+                        isinstance(v, str) and "\n" in v
+                    ):
+                        wrapped_rows.add(r)
+                formula_src: Optional[str] = None
                 if isinstance(v, str) and v.startswith("=") and v != "=":
                     # a bare "=" is a spilled child (<f ca="1"/>), not a formula
                     n_formulas += 1
+                    formula_src = v
                 elif type(v).__name__ == "ArrayFormula":
                     n_formulas += 1
+                    formula_src = str(getattr(v, "text", "") or "")
                     ref = str(getattr(v, "ref", "") or "")
                     if ":" in ref and ref.split(":")[0] != ref.split(":")[1]:
                         n_spills += 1
                 elif type(v).__name__ == "DataTableFormula":
                     n_formulas += 1
+                if formula_src:
+                    unquoted_f = _RE_QUOTED_STRING_LITERAL.sub('""', formula_src)
+                    if _RE_VOLATILE_FUNC.search(unquoted_f):
+                        n_volatile += 1
             for cell in row:
                 cm = getattr(cell, "comment", None)
                 if cm is not None:
@@ -915,18 +1077,46 @@ def _sheet_properties(ws, index: int, output_name: Optional[str], palette=None,
                 # sheet-level ws._hyperlinks list is only populated on write.
                 hl = getattr(cell, "hyperlink", None)
                 if hl is not None:
+                    hl_target = getattr(hl, "target", None) or ""
+                    hl_location = getattr(hl, "location", None) or ""
+                    if hl_target and hl_location and f"#{hl_location}" not in hl_target:
+                        resolved_target = f"{hl_target}#{hl_location}"
+                    else:
+                        resolved_target = hl_target or hl_location or None
                     links.append({
                         "ref": cell.coordinate,
-                        "target": getattr(hl, "target", None) or getattr(hl, "location", None),
+                        "target": resolved_target,
                         "display": getattr(hl, "display", None),
                     })
+                else:
+                    cv = cell.value
+                    f_txt = (
+                        cv
+                        if isinstance(cv, str) and cv.startswith("=")
+                        else (
+                            str(getattr(cv, "text", "") or "")
+                            if type(cv).__name__ == "ArrayFormula"
+                            else None
+                        )
+                    )
+                    if f_txt:
+                        parsed_hl = _extract_formula_hyperlink(f_txt)
+                        if parsed_hl is not None:
+                            links.append({
+                                "ref": cell.coordinate,
+                                "target": parsed_hl[0],
+                                "display": parsed_hl[1],
+                                "kind": "formula",
+                            })
         props["used_range"] = (
             f"{get_column_letter(min_c)}{min_r}:{get_column_letter(max_c)}{max_r}"
             if min_r is not None else None
         )
         props["n_values"] = n_values
         props["n_formulas"] = n_formulas
+        props["n_volatile_formulas"] = n_volatile
         props["n_spill_anchors"] = n_spills
+        props["wrapped_rows"] = sorted(wrapped_rows)
         props["comments"] = comments
         props["hyperlinks"] = sorted(links, key=lambda d: d["ref"])
         # Styled cells with no value INSIDE the used range (rubric_9 check 28,
@@ -1304,6 +1494,42 @@ def extract_workbook_properties(workbook, excel_file_path, name_map: dict | None
         sheets.append(_sheet_properties(ws, i, name_map.get(ws.title, ws.title), palette,
                                         ws_values=ws_values, column_fit=column_fit.get(ws.title)))
     _attach_implicit_intersection_dependents(workbook, sheets)
+    wb["total_formulas"] = sum(
+        int(s.get("n_formulas") or 0)
+        for s in sheets
+        if isinstance(s, dict) and s.get("kind") == "worksheet"
+    )
+    wb["total_volatile_formulas"] = sum(
+        int(s.get("n_volatile_formulas") or 0)
+        for s in sheets
+        if isinstance(s, dict) and s.get("kind") == "worksheet"
+    )
+    wb["round_formulas_by_sheet"] = {
+        s["name"]: int(s["rounding_statements"]["n_round_formulas"])
+        for s in sheets
+        if isinstance(s, dict)
+        and isinstance(s.get("rounding_statements"), dict)
+        and int(s["rounding_statements"].get("n_round_formulas") or 0) > 0
+    }
+    if path.name == "ai_attempt.xlsx":
+        det_checks_artefact = path.parent / "det_checks.json"
+        if (
+            not det_checks_artefact.exists()
+            and path.parent.name == "temp_recalculated"
+        ):
+            det_checks_artefact = path.parent.parent / "det_checks.json"
+        if det_checks_artefact.exists():
+            try:
+                dc = json.loads(det_checks_artefact.read_text(encoding="utf-8"))
+                lo_s = (
+                    ((dc.get("values") or {}).get("timings") or {}).get("libreoffice_s")
+                    if isinstance(dc, dict)
+                    else None
+                )
+                if isinstance(lo_s, (int, float)):
+                    wb["libreoffice_recalc_s"] = round(float(lo_s), 2)
+            except (OSError, ValueError, TypeError):
+                pass
     return {"schema": SCHEMA_VERSION, "workbook": wb, "sheets": sheets}
 
 
@@ -1690,6 +1916,73 @@ def _column_fit_lines(cf) -> list[str]:
             f"{', ...' if n_num > 8 else ''} ({n_num} cell{'s' if n_num != 1 else ''}; e.g. {ex[0]['ref']} needs ~{ex[0]['need']} chars in width {ex[0]['width']})"]
 
 
+_RE_CHECKS_TAB = re.compile(r"^(?:error[ _-]?)?checks?$", re.I)
+_RE_ASSUMPTIONS_TAB = re.compile(
+    r"^(?:key[ _-]?)?(?:assumptions?|inputs?|drivers?)$", re.I
+)
+_NON_CALC_TAB_NAMES = frozenset({
+    "cover",
+    "cover sheet",
+    "contents",
+    "toc",
+    "table of contents",
+    "summary",
+    "executive summary",
+    "exec summary",
+    "instructions",
+    "questions",
+    "answers",
+    "q&a",
+    "qa",
+    "questions & answers",
+    "questions and answers",
+    "change log",
+    "changelog",
+    "version history",
+    "glossary",
+    "legend",
+    "notes",
+    "title",
+    "readme",
+    "how to use",
+    "how to use this model",
+    "overview",
+    "about",
+})
+
+
+def _checks_tab_order_note(sheets: list) -> str:
+    """Returns misplaced-Checks warning when a Checks tab precedes inputs/calcs."""
+    checks_idx: int | None = None
+    first_core_idx: int | None = None
+    for i, s in enumerate(sheets, 1):
+        if not isinstance(s, dict):
+            continue
+        if s.get("state") not in (None, "visible"):
+            continue
+        name = str(s.get("name") or "").strip()
+        if not name:
+            continue
+        idx = int(s.get("index", i))
+        if _RE_CHECKS_TAB.match(name):
+            if checks_idx is None:
+                checks_idx = idx
+            continue
+        low = re.sub(r"[_\-\s]+", " ", name.casefold())
+        if _RE_ASSUMPTIONS_TAB.match(name) or (
+            low not in _NON_CALC_TAB_NAMES and not low.startswith("questions")
+        ):
+            if first_core_idx is None:
+                first_core_idx = idx
+    if (
+        checks_idx is not None
+        and first_core_idx is not None
+        and checks_idx < first_core_idx
+    ):
+        return " [NOTE: Checks tab precedes Assumptions/Calculations]"
+    return ""
+
+
 def render_properties_text(
     props: Optional[dict],
     listed_files: Optional[set] = None,
@@ -1716,6 +2009,19 @@ def render_properties_text(
     size_txt = f"{size / 1024:.0f} KB" if isinstance(size, (int, float)) else "unknown size"
     calc_mode = wb.get("calc_mode")
     original = (origin or {}).get("original_filename")
+    formula_load_txt = ""
+    if isinstance(wb.get("total_formulas"), int):
+        n_vol = int(wb.get("total_volatile_formulas") or 0)
+        lo_s = wb.get("libreoffice_recalc_s")
+        lo_txt = (
+            f", LibreOffice headless recalc {lo_s:.2f}s (incl. startup)"
+            if isinstance(lo_s, (int, float))
+            else ""
+        )
+        formula_load_txt = (
+            f"; formula load: {wb['total_formulas']:,} total formulas"
+            f" ({n_vol:,} volatile{lo_txt})"
+        )
     lines.append(
         f"Workbook {wb.get('filename', '?')} ({size_txt})"
         f"{f'; original filename: {original}' if original else ''}; calc mode: "
@@ -1723,8 +2029,17 @@ def render_properties_text(
         f"{' (full calc on load)' if wb.get('full_calc_on_load') else ''}; iterative calc: "
         f"{'on' if wb.get('iterative_calc') else ('off' if wb.get('iterative_calc') is not None else 'unknown')}; "
         f"VBA: {'yes' if wb.get('has_vba') else ('no' if wb.get('has_vba') is not None else 'unknown')}; "
-        f"active sheet: {wb.get('active_sheet') or 'unknown'}"
+        f"active sheet: {wb.get('active_sheet') or 'unknown'}{formula_load_txt}"
     )
+    sheets_list = props.get("sheets") or []
+    if sheets_list:
+        tab_entries = [
+            f"{int(s.get('index', i))}:{s.get('name', '?')}"
+            for i, s in enumerate(sheets_list, 1)
+            if isinstance(s, dict)
+        ]
+        tab_note = _checks_tab_order_note(sheets_list)
+        lines.append(f"tab_order: {' -> '.join(tab_entries)}{tab_note}")
     dn = wb.get("defined_names")
     if isinstance(dn, list):
         # Hidden names (add-ins such as @RISK plant dozens per file) are
@@ -1833,12 +2148,21 @@ def render_properties_text(
                 + ", ".join(dl[:_MAX_LIST]) + (f", (+{len(dl) - _MAX_LIST} more)" if len(dl) > _MAX_LIST else "")
             )
         lines.extend(_ii.render_lines(s.get("implicit_intersection")))
-        lines.extend(_rounding_lines(s.get("rounding_statements")))
+        lines.extend(
+            _rounding_lines(
+                s.get("rounding_statements"),
+                wb_round_by_sheet=wb.get("round_formulas_by_sheet"),
+            )
+        )
         rh = s.get("row_heights")
+        wrapped_row_set = set(s.get("wrapped_rows") or ())
         lines.append(
             "     custom row heights: "
-            + (_row_runs_text(rh[:_MAX_LIST]) + (f", (+{len(rh) - _MAX_LIST} more runs)" if len(rh) > _MAX_LIST else "")
-               if isinstance(rh, list) and rh else ("unknown" if rh == "unknown" else "none"))
+            + (
+                _row_heights_text(rh, wrapped_row_set)
+                if isinstance(rh, list) and rh
+                else ("unknown" if rh == "unknown" else "none")
+            )
         )
         lines.append("     data validation: " + _data_validation_text(s.get("data_validations")))
         lines.append(
@@ -1853,7 +2177,16 @@ def render_properties_text(
                 fn=lambda d: f"{d['ref']}: \"{(d.get('text') or '').strip()[:80]}\"",
             )
         )
-        lines.append("     hyperlinks: " + _fmt_list(s.get("hyperlinks"), fn=lambda d: f"{d['ref']} -> {d.get('target')}"))
+        lines.append(
+            "     hyperlinks: "
+            + _fmt_list(
+                s.get("hyperlinks"),
+                fn=lambda d: (
+                    f"{d['ref']} -> {d.get('target')}"
+                    + (" [HYPERLINK formula]" if d.get("kind") == "formula" else "")
+                ),
+            )
+        )
         lines.append(
             f"     print: area {s.get('print_area') or 'none'}; title rows {s.get('print_title_rows') or 'none'}; "
             f"orientation {s.get('page_orientation') or 'default'}; fit to page: "

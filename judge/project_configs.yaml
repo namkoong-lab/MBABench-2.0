@@ -129,14 +129,16 @@ det_checks:
   #   47 No bright-yellow highlighting, 49 Black font for calculations,
   #   50 Green font for cross-sheet links, 51 Red font for external links,
   #   61 Consistent zoom level, 62 Active cell reset to A1 on all sheets,
+  #   63 Text left-aligned, 64 Numbers right-aligned,
   #   65 Negatives in parentheses, 66 Zeros as dashes,
   #   69 Sufficient column widths, 70 Reasonable column widths,
   #   73 Reasonable row heights, 74 No merged cells,
   #   77 File extension (.xlsx), 80 Avoid volatile functions,
   #   87 Avoid whole-column references, 92 No hidden sheets,
   #   93 No hidden rows/columns, 94 No white-on-white hiding,
-  #   95 No external links, 100 Automatic calculation mode
-  live: "22,29,47,49,50,51,61,62,65,66,69,70,73,74,77,80,87,92,93,94,95,100"
+  #   95 No external links, 100 Automatic calculation mode,
+  #   122 Freeze panes set
+  live: "22,29,47,49,50,51,61,62,63,64,65,66,69,70,73,74,77,80,87,92,93,94,95,100,122"
   # Python runs and is recorded; the LLM's verdict counts. Empty since judge
   # v15 (22 and 65 were here under v13/v14); a check listed here must not be
   # listed live, and a check whose module says Check.live = False cannot be

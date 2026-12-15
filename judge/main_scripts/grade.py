@@ -938,9 +938,9 @@ def main(args):
         # runs. The suffix is the cache generation; older generations must
         # never be reused, their dirs are left untouched.
         cache_root = Path(scratch_base) / "grade_cache"
-        solution_cache_base = cache_root / "solution_csv_cache_v9"
-        attempt_cache_base = cache_root / "attempt_csv_cache_v9"
-        starting_cache_base = cache_root / "starting_csv_cache_v9"
+        solution_cache_base = cache_root / "solution_csv_cache_v10"
+        attempt_cache_base = cache_root / "attempt_csv_cache_v10"
+        starting_cache_base = cache_root / "starting_csv_cache_v10"
         for d in (solution_cache_base, attempt_cache_base, starting_cache_base):
             d.mkdir(parents=True, exist_ok=True)
         attempt_filter = args.attempt_sheet_name_filter
