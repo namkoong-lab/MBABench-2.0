@@ -15,6 +15,8 @@ from .c50 import C50
 from .c51 import C51
 from .c61 import C61
 from .c62 import C62
+from .c63 import C63
+from .c64 import C64
 from .c65 import C65
 from .c66 import C66
 from .c69 import C69
@@ -29,9 +31,10 @@ from .c93 import C93
 from .c94 import C94
 from .c95 import C95
 from .c100 import C100
+from .c122 import C122
 
-_CLASSES = (C22, C29, C47, C49, C50, C51, C61, C62, C65, C66, C69, C70, C73, C74, C77, C80, C87, C92, C93, C94, C95,
-            C100)
+_CLASSES = (C22, C29, C47, C49, C50, C51, C61, C62, C63, C64, C65, C66, C69, C70, C73, C74, C77, C80, C87, C92, C93, C94, C95,
+            C100, C122)
 
 REGISTRY: dict[int, type] = {c.number: c for c in _CLASSES}
 BY_KEY: dict[str, type] = {c.key: c for c in _CLASSES}

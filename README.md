@@ -11,8 +11,8 @@ grades every attempt against a golden solution with a 129-check rubric.
   (`gui-agents/`), their add-ins inside Excel Online (`excel-agents/`), raw model APIs driving an
   Excel tool server (`cli-agents/`), and coding agents in a Docker sandbox (`coding-agents/`).
 - **Judge** (`judge/`): one LLM conversation per attempt plus deterministic Python checks that
-  decide 23 rubric checks: the Questions-sheet answers and 22 formatting, structure and error
-  checks (judge v15). Two of those, No formula errors and Automatic calculation mode, may be
+  decide 26 rubric checks: the Questions-sheet answers and 25 formatting, structure and error
+  checks. Two of those, No formula errors and Automatic calculation mode, may be
   undecided for an attempt; the LLM then decides it, told why.
 
 ```text

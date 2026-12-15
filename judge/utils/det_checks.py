@@ -181,6 +181,8 @@ DET_CHECK_NAMES = {
     51: ("Formatting", "Red font for external links"),
     61: ("Formatting", "Consistent zoom level"),
     62: ("Formatting", "Active cell reset to A1 on all sheets"),
+    63: ("Formatting", "Text left-aligned"),
+    64: ("Formatting", "Numbers right-aligned"),
     65: ("Formatting", "Negatives in parentheses"),
     66: ("Formatting", "Zeros as dashes"),
     69: ("Formatting", "Sufficient column widths"),
@@ -195,6 +197,7 @@ DET_CHECK_NAMES = {
     94: ("Potential Dangers", "No white-on-white hiding"),
     95: ("Potential Dangers", "No external links"),
     100: ("Potential Dangers", "Automatic calculation mode"),     # judge v15
+    122: ("Structure", "Freeze panes set"),
 }
 _NUMBER_BY_KEY = {f"{cat}/{name}": no for no, (cat, name) in DET_CHECK_NAMES.items()}
 _FILE_EXTENSION_CHECK = 77
@@ -990,6 +993,17 @@ def _run_det_checks(task_folder: Path, artefact: Path, rubric_path, weights_path
     origin, origin_problem = read_origin(task_folder)
     delivered = None if origin_problem else origin["original_filename"]
     task_meta = {"requires_external_links": False}
+    starting_dir = task_folder / "starting"
+    starting_wb = starting_dir / "starting_workbook.xlsx"
+    if not starting_wb.exists() and starting_dir.is_dir():
+        candidates = sorted(
+            p for p in starting_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".xlsx", ".xlsm")
+        )
+        if candidates:
+            starting_wb = candidates[0]
+    if starting_wb.exists():
+        task_meta["starting_workbook_path"] = str(starting_wb)
     if delivered:
         task_meta["delivered_filename"] = delivered
     elif origin_problem:                    # 77 then judges the format from the content (maintainer 2026-10-05)
